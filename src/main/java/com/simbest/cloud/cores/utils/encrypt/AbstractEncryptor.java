@@ -3,11 +3,11 @@
  */
 package com.simbest.cloud.cores.utils.encrypt;
 
-import com.simbest.cloud.cores.exception.Exceptions;
 import lombok.extern.slf4j.Slf4j;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * 用途：支持SHA-1/MD5消息摘要的抽象工具类.
@@ -17,23 +17,24 @@ import java.security.NoSuchAlgorithmException;
 @Slf4j
 public abstract class AbstractEncryptor {
 
+    public static final String DEFAULT_URL_ENCODING = "UTF-8";
     public static final String SHA1 = "SHA-1";
     public static final String MD5 = "MD5";
 
     protected static void encryptBefore(String part) {
-        log.trace("++++++++++encrypt source before value is: " + part);
+        log.debug("encrypt before: category=payload, length={}", lengthOf(part));
     }
 
     protected static void encryptAfter(String part) {
-        log.trace("++++++++++encrypt source after value is: " + part);
+        log.debug("encrypt after: category=ciphertext, length={}", lengthOf(part));
     }
 
     protected static void decryptBefore(String part) {
-        log.trace("----------decrypt source before value is: " + part);
+        log.debug("decrypt before: category=ciphertext, length={}", lengthOf(part));
     }
 
     protected static void decryptAfter(String part) {
-        log.trace("----------decrypt source after value is: " + part);
+        log.debug("decrypt after: category=plaintext, length={}", lengthOf(part));
     }
 
     public String encrypt(String source) {
@@ -43,7 +44,8 @@ public abstract class AbstractEncryptor {
             encryptAfter(code);
             return code;
         }catch (Exception e) {
-            Exceptions.printException(e);
+            log.warn("Encryption failed: algorithm={}, inputLength={}, category={}",
+                    getClass().getSimpleName(), lengthOf(source), e.getClass().getSimpleName());
             return null;
         }
     }
@@ -55,7 +57,8 @@ public abstract class AbstractEncryptor {
             decryptAfter(value);
             return value;
         }catch (Exception e) {
-            Exceptions.printException(e);
+            log.warn("Decryption failed: algorithm={}, ciphertextLength={}, category={}",
+                    getClass().getSimpleName(), lengthOf(code), e.getClass().getSimpleName());
             return null;
         }
     }
@@ -80,7 +83,7 @@ public abstract class AbstractEncryptor {
         String result = "";
         byte[] resByteArray = null;
         try {
-            resByteArray = encryptAlgorithm(source.getBytes(), algorithm);
+            resByteArray = encryptAlgorithm(source.getBytes(StandardCharsets.UTF_8), algorithm);
         } catch (NoSuchAlgorithmException ex) {
             // this should never happen
             throw new RuntimeException(ex);
@@ -120,5 +123,9 @@ public abstract class AbstractEncryptor {
             sb.append(digit);
         }
         return sb.toString();
+    }
+
+    protected static int lengthOf(String value) {
+        return value == null ? 0 : value.length();
     }
 }

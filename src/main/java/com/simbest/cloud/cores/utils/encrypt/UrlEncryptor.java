@@ -4,7 +4,6 @@
 package com.simbest.cloud.cores.utils.encrypt;
 
 
-import com.simbest.cloud.cores.constants.ApplicationConstants;
 import com.simbest.cloud.cores.exception.Exceptions;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -36,7 +35,7 @@ public class UrlEncryptor extends AbstractEncryptor {
     @Override
     protected String encryptSource(String source) {
         try {
-            return URLEncoder.encode(source, ApplicationConstants.UTF_8);
+            return URLEncoder.encode(source, DEFAULT_URL_ENCODING);
         } catch (UnsupportedEncodingException e) {
             throw Exceptions.unchecked(e);
         }
@@ -65,9 +64,9 @@ public class UrlEncryptor extends AbstractEncryptor {
     protected String decryptCode(String code) {
 
         try {
-            return URLDecoder.decode(code, ApplicationConstants.UTF_8);
+            return URLDecoder.decode(code, DEFAULT_URL_ENCODING);
         } catch (UnsupportedEncodingException e) {
-            log.warn("解密【{}】失败", code);
+            log.warn("URL decrypt failed: category=unsupported-encoding");
             throw Exceptions.unchecked(e);
         }
     }
@@ -83,7 +82,7 @@ public class UrlEncryptor extends AbstractEncryptor {
         try {
             return URLDecoder.decode(code, encoding);
         } catch (UnsupportedEncodingException e) {
-            log.warn("解密【{}】失败", code);
+            log.warn("URL decrypt failed: category=unsupported-encoding");
             throw Exceptions.unchecked(e);
         }
     }

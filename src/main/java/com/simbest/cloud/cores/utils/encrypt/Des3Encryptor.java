@@ -6,7 +6,6 @@ package com.simbest.cloud.cores.utils.encrypt;
 
 import cn.hutool.core.util.StrUtil;
 import com.simbest.cloud.cores.constants.ApplicationConstants;
-import com.simbest.cloud.cores.exception.Exceptions;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -60,10 +59,10 @@ public class Des3Encryptor extends AbstractEncryptor {
             Cipher cipher = Cipher.getInstance("desede/CBC/PKCS5Padding");
             IvParameterSpec ips = new IvParameterSpec(VECTOR.getBytes());
             cipher.init(Cipher.ENCRYPT_MODE, deskey, ips);
-            byte[] encryptData = cipher.doFinal(source.getBytes(ApplicationConstants.UTF_8));
+            byte[] encryptData = cipher.doFinal(source.getBytes(DEFAULT_URL_ENCODING));
             result = Base64.getEncoder().encodeToString(encryptData);
         } catch (Exception e) {
-            Exceptions.printException(e);
+            log.warn("3DES encryption failed: inputLength={}, category={}", lengthOf(source), e.getClass().getSimpleName());
         }
         return result;
     }
@@ -89,10 +88,9 @@ public class Des3Encryptor extends AbstractEncryptor {
             IvParameterSpec ips = new IvParameterSpec(VECTOR.getBytes());
             cipher.init(Cipher.DECRYPT_MODE, deskey, ips);
             byte[] decryptData = cipher.doFinal(Base64.getDecoder().decode(code));
-            result =  new String(decryptData, ApplicationConstants.UTF_8);
+            result =  new String(decryptData, DEFAULT_URL_ENCODING);
         } catch (Exception e) {
-            log.warn("解密【{}】失败", code);
-            throw new RuntimeException(e);
+            throw new DecryptFailureException("3DES ciphertext could not be decrypted", e);
         }
         return result;
     }

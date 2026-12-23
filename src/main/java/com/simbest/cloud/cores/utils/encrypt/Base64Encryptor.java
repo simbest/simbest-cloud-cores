@@ -4,7 +4,6 @@
 package com.simbest.cloud.cores.utils.encrypt;
 
 
-import com.simbest.cloud.cores.constants.ApplicationConstants;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.codec.binary.Base64;
 import org.springframework.stereotype.Component;
@@ -37,7 +36,7 @@ public class Base64Encryptor extends AbstractEncryptor {
     @Override
     public String encryptSource(String source) {
         try {
-            byte[] binaryData = source.getBytes();
+            byte[] binaryData = source.getBytes(DEFAULT_URL_ENCODING);
             String base64String = Base64.encodeBase64String(binaryData);
             return base64String;
         } catch (Exception e) {
@@ -54,11 +53,10 @@ public class Base64Encryptor extends AbstractEncryptor {
     protected String decryptCode(String code) {
         try {
             byte[] binaryData = Base64.decodeBase64(code);
-            String string = new String(binaryData, ApplicationConstants.UTF_8);
+            String string = new String(binaryData, DEFAULT_URL_ENCODING);
             return string;
         } catch (Exception e) {
-            log.warn("解密【{}】失败", code);
-            throw new RuntimeException(e);
+            throw new DecryptFailureException("Base64 content could not be decoded", e);
         }
     }
 

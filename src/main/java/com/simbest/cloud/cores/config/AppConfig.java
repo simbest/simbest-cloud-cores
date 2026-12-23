@@ -22,6 +22,8 @@ public class AppConfig {
     private String mochaPortalToken;
     @Value("${logback.artifactId}")
     private String appcode;
+    @Value("${simbest.project.parent:}")
+    private String parentAppcode;
     @Value("${app.host.port}")
     private String appHostPort;
     @Value("${server.servlet.context-path}")
@@ -208,6 +210,7 @@ public class AppConfig {
     public void init() {
         log.info("************************************应用配置START**************************************************");
         log.info("应用注册代码【{}】", appcode);
+        log.info("父应用注册代码配置【{}】，RSA实际使用注册代码【{}】", parentAppcode, getRsaAppcode());
         log.info("应用访问地址【{}】", appHostPort);
         log.info("应用访问上下文【{}】", contextPath);
         log.info("应用门户单点加密令牌【{}】", mochaPortalToken);
@@ -298,5 +301,12 @@ public class AppConfig {
         }
         log.info("####################################文件存储配置END##################################################");
         log.info("");
+    }
+
+    /**
+     * Returns the configured parent application code when present; otherwise uses this application's code.
+     */
+    public String getRsaAppcode() {
+        return parentAppcode == null || parentAppcode.isBlank() ? appcode : parentAppcode.trim();
     }
 }

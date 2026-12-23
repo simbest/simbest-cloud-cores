@@ -1,7 +1,6 @@
 package com.simbest.cloud.cores.utils.encrypt;
 
 import com.simbest.cloud.cores.config.AppConfig;
-import com.simbest.cloud.cores.exception.Exceptions;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -27,7 +26,7 @@ public class MochaEncryptor extends AbstractEncryptor {
         try {
             result = MochaEncryptorUtil.encode(config.getMochaPortalToken(), source);
         } catch (Exception e) {
-            Exceptions.printException(e);
+            log.warn("Mocha encryption failed: inputLength={}, category={}", lengthOf(source), e.getClass().getSimpleName());
         }
         return result;
     }
@@ -43,8 +42,7 @@ public class MochaEncryptor extends AbstractEncryptor {
         try {
             result = MochaEncryptorUtil.decode(config.getMochaPortalToken(), code, TIMEOUT);// 解密
         } catch (Exception e) {
-            log.warn("解密【{}】失败", code);
-            throw new RuntimeException(e);
+            throw new DecryptFailureException("Mocha ciphertext could not be decrypted", e);
         }
         return result;
     }

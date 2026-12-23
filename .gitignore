@@ -221,3 +221,4 @@ apidocs/
 # 生成的 Shell 脚本
 # 如不想跟踪这些文件请取消注释
 # *.sh
+.codeartsdoer
