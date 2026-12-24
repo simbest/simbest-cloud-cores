@@ -65,7 +65,7 @@ public abstract class AbstractAuthService implements IAuthService {
     }
 
     private IUser reloadUserFromUums(String keyword, KeyType keyType){
-        IUser user = userinfoApi.findByKey(keyword, keyType, appConfig.getAppcode());
+        IUser user = userinfoApi.findByKey(keyword, keyType, appConfig.getRsaAppcode());
         if(null != user) {
             authUserCacheService.saveOrUpdateCacheUser(user);
         }
@@ -107,7 +107,7 @@ public abstract class AbstractAuthService implements IAuthService {
 //                user = reloadUserFromUums(keyword, keyType);
 //            }
         }
-        log.debug("通过关键字【{}】和关键字类型【{}】应用代码【{}】获取用户信息为【{}】", keyword, keyType.name(), appConfig.getAppcode(), user);
+        log.debug("用户查询类型【{}】应用代码【{}】命中【{}】", keyType.name(), appConfig.getRsaAppcode(), user != null);
         return user;
     }
 
@@ -185,6 +185,9 @@ public abstract class AbstractAuthService implements IAuthService {
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+        if (StringUtils.isBlank(username)) {
+            throw new UsernameNotFoundException(AuthoritiesConstants.LOGIN_NOT_EXIST_USER);
+        }
         UserDetails userDetails = null;
         try {
             if (PhoneCheckUtil.isPhoneLegal(username)) {
@@ -194,9 +197,9 @@ public abstract class AbstractAuthService implements IAuthService {
                 userDetails = findByKey(username, KeyType.username);
             }
         } catch (Exception e){
-            log.debug("通过SSO单点调用findByKey获取用户认证主体信息发生异常【{}】", e.getMessage());
+            log.warn("查询认证主体失败，类型【{}】", e.getClass().getSimpleName());
         }
-        log.debug("通过用户名【{}】和应用代码【{}】提取到的用户信息为【{}】", username, appConfig.getAppcode(), userDetails);
+        log.debug("应用【{}】认证主体查询命中【{}】", appConfig.getRsaAppcode(), userDetails != null);
         if(null == userDetails){
             throw new UsernameNotFoundException(AuthoritiesConstants.LOGIN_NOT_EXIST_USER);
         }

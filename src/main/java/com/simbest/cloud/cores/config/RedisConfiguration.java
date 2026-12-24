@@ -8,13 +8,13 @@ import com.google.common.collect.Maps;
 import com.simbest.cloud.cores.component.distributed.lock.DistributedLockFactoryBean;
 import com.simbest.cloud.cores.constants.ApplicationConstants;
 import com.simbest.cloud.cores.enums.StoreLocation;
-import com.simbest.cloud.cores.exception.Exceptions;
 import com.simbest.cloud.cores.json.JacksonUtils;
 import com.simbest.cloud.cores.redis.RedisUtil;
 import com.simbest.cloud.cores.response.ApiRequestHandle;
 import com.simbest.cloud.cores.response.JsonResponse;
 import com.simbest.cloud.cores.sys.model.SysDictValue;
-import com.simbest.cloud.cores.utils.encrypt.Des3Encryptor;
+import com.simbest.cloud.cores.utils.encrypt.CryptoFailureException;
+import com.simbest.cloud.cores.utils.encrypt.RsaEncryptor;
 import com.simbest.cloud.cores.utils.files.AppFileSftpUtil;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.SocketOptions;
@@ -28,6 +28,7 @@ import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.client.methods.RequestBuilder;
+import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -47,6 +48,7 @@ import org.springframework.cache.interceptor.KeyGenerator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.DependsOn;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
@@ -65,6 +67,7 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.*;
 
@@ -93,7 +96,9 @@ public class RedisConfiguration extends CachingConfigurerSupport {
     @Autowired
     private RedisKeyGenerator redisKeyGenerator;
 
-    private Des3Encryptor encryptor = new Des3Encryptor();
+    @Autowired
+    @Lazy
+    private RsaEncryptor encryptor;
 
     private ApiRequestHandle<SysDictValue> sysDictValueApiHandle = new ApiRequestHandle();
 
@@ -184,21 +189,21 @@ public class RedisConfiguration extends CachingConfigurerSupport {
             }
             else if(RedisConfigType.dictValueRedis.equals(redisConfigTypeEnum)){
                 log.info("基于数据库读取Redis配置");
-                log.debug("即将通过UUMS主数据【{}】读取Redis配置项【{}】的Redis节点信息", appConfig.getUumsAddress(), appConfig.getRedisConfigTypeRedis());
                 SysDictValue sysDictValue = SysDictValue.builder().dictType(SYS_CONFIG).name(appConfig.getRedisConfigTypeRedis()).build();
-                String loginuser = StringUtils.replace(encryptor.encrypt(ADMINISTRATOR), "+", "%2B");
-
-                String uumsUrl = appConfig.getUumsAddress() + "/sys/dictValue/sso/findAllNoPage?loginuser="+loginuser+"&appcode="+UUMS_APPCODE;
-                HttpUriRequest request = RequestBuilder.post().setUri(uumsUrl)
+                String identityAppcode = appConfig.getRsaAppcode();
+                String loginuser = encryptor.encryptForApp(ADMINISTRATOR, identityAppcode);
+                URI uumsUri = new URIBuilder(appConfig.getUumsAddress() + "/sys/dictValue/sso/findAllNoPage")
+                        .addParameter("loginuser", loginuser)
+                        .addParameter("appcode", identityAppcode)
+                        .build();
+                HttpUriRequest request = RequestBuilder.post().setUri(uumsUri)
                         .setEntity(new StringEntity(JacksonUtils.obj2json(sysDictValue), ContentType.APPLICATION_JSON)).build();
-                CloseableHttpClient httpClient = HttpClients.createDefault();
-                CloseableHttpResponse response = httpClient.execute(request);
-                String resp = EntityUtils.toString(response.getEntity(), UTF_8);
-                JsonResponse jsonResponse = JacksonUtils.json2obj(resp, JsonResponse.class);
-//                JsonResponse jsonResponse = HttpClient.textBody(uumsUrl)
-//                        .json(JacksonUtils.obj2json(sysDictValue))
-//                        .asBean(JsonResponse.class);
-
+                JsonResponse jsonResponse;
+                try (CloseableHttpClient httpClient = HttpClients.createDefault();
+                     CloseableHttpResponse response = httpClient.execute(request)) {
+                    String resp = EntityUtils.toString(response.getEntity(), UTF_8);
+                    jsonResponse = JacksonUtils.getMapper().readValue(resp, JsonResponse.class);
+                }
                 List<SysDictValue> sysDictValueList = sysDictValueApiListHandle.handRemoteTypeReferenceResponse(jsonResponse, new TypeReference<List<SysDictValue>>(){});
                 Assert.notEmpty(sysDictValueList, String.format("通过字典类型%s和字典值名称%s，无法读取REDIS配置",SYS_CONFIG, appConfig.getRedisConfigTypeRedis()));
                 SysDictValue redisDv = sysDictValueList.get(ZERO);
@@ -225,9 +230,7 @@ public class RedisConfiguration extends CachingConfigurerSupport {
             }
             redisClusterNodes = StringUtils.trimAllWhitespace(redisClusterNodes);
             Assert.notNull(redisClusterNodes, "REDIS节点配置不能为空！");
-            log.info("*************************Redis加载配置节点START******************************");
-            log.info("Redis节点为【{}】", redisClusterNodes);
-            log.info("*************************Redis加载配置节点END********************************");
+            log.info("Redis节点配置已加载");
             if (redisClusterNodes.split(ApplicationConstants.COMMA).length == 1) {
                 RedisStandaloneConfiguration standaloneConfig = new RedisStandaloneConfiguration();
                 standaloneConfig.setHostName(redisClusterNodes.split(ApplicationConstants.COLON)[ZERO]);
@@ -261,9 +264,11 @@ public class RedisConfiguration extends CachingConfigurerSupport {
                 factory = new LettuceConnectionFactory(clusterConfig, getLettuceClientConfiguration());
             }
         }
+        catch (CryptoFailureException e){
+            throw e;
+        }
         catch (Exception e){
-            log.error("加载Redis配置发生错误，请检查配置文件");
-            Exceptions.printException(e);
+            log.error("加载Redis配置发生错误，请检查配置文件，异常类型 {}", e.getClass().getSimpleName());
         }
         return factory;
     }

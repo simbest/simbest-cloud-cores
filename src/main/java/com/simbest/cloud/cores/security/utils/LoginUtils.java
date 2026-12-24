@@ -31,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -77,7 +78,7 @@ public class LoginUtils {
 
     /**
      * 根据用户名，自动登录
-     * @param username 用户名需要3DES、RSA或Mocha算法进行加密
+     * @param username 用户名使用 RSA 或 Mocha 加密
      * @param appcode
      */
     public void manualLogin(String username, String appcode) {
@@ -92,13 +93,16 @@ public class LoginUtils {
 
     /**
      * 根据用户名和密码，自动登录
-     * @param username 用户名需要3DES、RSA或Mocha算法进行加密
+     * @param username 用户名使用 RSA 或 Mocha 加密
      * @param password 密码需要由RSA加密
      * @param appcode
      */
     public void manualLogin(String username, String password, String appcode) {
-        log.debug("通过用户名【{}】、密码【{}】和应用编码【{}】进行系统自动登录", username, password, appcode);
+        log.debug("自动登录，应用编码【{}】", appcode);
         String rawUsername = SecurityUtils.decryptorUserName(username);
+        if (rawUsername == null || rawUsername.isBlank()) {
+            throw new BadCredentialsException("无效的登录账号");
+        }
         UumsAuthentication uumsAuthentication = new UumsAuthentication(rawUsername, UumsAuthenticationCredentials.builder()
                 .password(password).appcode(appcode).build());
         AuthenticationManager authenticationManager = ApplicationContextProvider.getBean(AuthenticationManager.class);

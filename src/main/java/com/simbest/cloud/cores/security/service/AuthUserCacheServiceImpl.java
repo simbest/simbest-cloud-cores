@@ -311,11 +311,11 @@ public class AuthUserCacheServiceImpl implements IAuthUserCacheService {
     public Boolean loadCacheUserPassword(String username, String password) {
         Boolean isRight = RedisUtil.getBeanGlobal(getAuthUserPasswordGlobalKey(username, password), Boolean.class);
         if(null != isRight) {
-            log.trace("通过用户账号【{}】和密码【{}】即将返回用户访问应用结果为【{}】", username, password, isRight);
+            log.trace("缓存认证结果【{}】", isRight);
             return isRight;
         }
         else{
-            log.trace("通过用户账号【{}】和密码【{}】在缓存校验失败", username, password);
+            log.trace("缓存认证失败");
             return null;
         }
     }

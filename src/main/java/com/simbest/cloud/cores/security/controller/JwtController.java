@@ -4,7 +4,7 @@ import com.simbest.cloud.cores.json.jwt.pojo.JwtPojo;
 import com.simbest.cloud.cores.redis.RedisJwtValidator;
 import com.simbest.cloud.cores.response.JsonResponse;
 import com.simbest.cloud.cores.utils.DateUtil;
-import com.simbest.cloud.cores.utils.Rsa1024Util;
+import com.simbest.cloud.cores.utils.JwtSubjectCodec;
 import jakarta.annotation.Resource;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.DependsOn;
@@ -29,6 +29,8 @@ public class JwtController {
 
     @Resource
     private JwtDecoder jwtDecoder;
+    @Resource
+    private JwtSubjectCodec jwtSubjectCodec;
 
     /**
      * http://localhost:9003/authorder/jwt/anonymous/getJwtExpiryDate
@@ -61,9 +63,8 @@ public class JwtController {
 
         //获取实际到期时间
         String subject = jwt.getSubject();
-        Assert.notNull(subject, "认证主题subject must not be null");
-        String sub = Rsa1024Util.decryptCode(subject);
-        Assert.notNull(subject, "认证主题subject must not be null");
+        String sub = jwtSubjectCodec.decode(subject);
+        Assert.hasText(sub, "JWT 认证主体无效");
         String jwtId = jwt.getId();
         Long expiryCache = RedisJwtValidator.getJwtExpiryDate(sub, jwtId);
         //缓存中如果没有过期时间，则以令牌携带的过期时间为准

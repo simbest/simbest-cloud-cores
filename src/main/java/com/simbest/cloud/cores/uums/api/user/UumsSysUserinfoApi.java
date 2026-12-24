@@ -25,14 +25,24 @@ import com.simbest.cloud.cores.security.service.IAuthUserCacheService;
 import com.simbest.cloud.cores.security.utils.LoginUtils;
 import com.simbest.cloud.cores.security.utils.SecurityUtils;
 import com.simbest.cloud.cores.utils.encrypt.RsaEncryptor;
-import com.simbest.cloud.cores.utils.http.client.HttpClient;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Component;
 import org.springframework.util.Assert;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 import static com.simbest.cloud.cores.constants.AuthoritiesConstants.SSO_AUTH_HADMIN;
@@ -73,6 +83,8 @@ public class UumsSysUserinfoApi {
     private RsaEncryptor encryptor;
 
     @Autowired
+    private RestTemplate restTemplate;
+    @Autowired
     private ApiRequestHandle<SimpleUser> simpleUserApiHandle;
 
     @Autowired
@@ -99,18 +111,83 @@ public class UumsSysUserinfoApi {
     @Autowired
     private AppRuntimeMaster appRuntimeMaster;
 
+    // SSO 的 appcode 与业务查询用的 appCode 分开处理，仅身份字段使用 RSA。
+    private Map<String, String> identityParams(String field, String source, String appcode) {
+        String identity = config.resolveRsaAppcode(appcode);
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put(field, encryptor.encryptForApp(source, identity));
+        params.put(AuthoritiesConstants.SSO_API_APP_CODE, identity);
+        return params;
+    }
+
+    private Map<String, String> loginParams(String loginUser, String appcode) {
+        return identityParams(AuthoritiesConstants.SSO_API_USERNAME, loginUser, appcode);
+    }
+
+    private Map<String, String> keywordParams(String keyword, IAuthService.KeyType keytype, String appcode) {
+        Map<String, String> params = identityParams(AuthoritiesConstants.SSO_API_KEYWORD, keyword, appcode);
+        params.put(AuthoritiesConstants.SSO_API_KEYTYPE, String.valueOf(keytype));
+        return params;
+    }
+
+    private Map<String, String> pagedLoginParams(String loginUser, String appcode, int page, int size,
+                                                String direction, String properties) {
+        Map<String, String> params = loginParams(loginUser, appcode);
+        params.put("page", String.valueOf(page));
+        params.put("size", String.valueOf(size));
+        params.put("direction", direction);
+        params.put("properties", properties);
+        return params;
+    }
+
+    // 用 URI 重载发送已编码的查询串，避免字符串模板再次转义密文中的 %2B。
+    private URI userUri(String path, Map<String, String> query) {
+        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(config.getUumsAddress() + USER_MAPPING + path);
+        query.forEach((name, value) -> builder.queryParam(name, UriUtils.encode(String.valueOf(value), StandardCharsets.UTF_8)));
+        return builder.build(true).toUri();
+    }
+
+    private JsonResponse postJson(String path, Map<String, String> query, String json) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        try {
+            String body = restTemplate.postForObject(userUri(path, query), new HttpEntity<>(json, headers), String.class);
+            return body == null ? null : JacksonUtils.getMapper().readValue(body, JsonResponse.class);
+        } catch (IOException | RuntimeException ex) {
+            log.error("UUMS 请求 {} 失败，异常类型 {}", path, ex.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private JsonResponse postForm(String path, Map<String, String> params) {
+        return postForm(path, Collections.emptyMap(), params);
+    }
+
+    private JsonResponse postForm(String path, Map<String, String> query, Map<String, String> params) {
+        // 与原表单一致，忽略 null，保留空串，由 FormHttpMessageConverter 编码一次。
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        params.forEach((name, value) -> {
+            if (value != null) {
+                form.add(name, value);
+            }
+        });
+        try {
+            return restTemplate.postForObject(userUri(path, query), form, JsonResponse.class);
+        } catch (RuntimeException ex) {
+            log.error("UUMS 请求 {} 失败，异常类型 {}", path, ex.getClass().getSimpleName());
+            return null;
+        }
+    }
     /**
      * 插入reserve4
      * @param password
      * @return
      */
     public JsonResponse insertReserve4(String username,String password){
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "insertReserve4")
-                .param(username, encryptor.encrypt(username))
-                .param("password",password)
-                .asBean(JsonResponse.class);
-        return response;
+        Map<String, String> form = identityParams("username", username, null);
+        form.put("password", password);
+        return postForm("insertReserve4", form);
     }
 
     /**
@@ -123,11 +200,7 @@ public class UumsSysUserinfoApi {
      */
     public SimpleUser create(String keyword, IAuthService.KeyType keytype, String appcode, SimpleUser simpleUser){
         String json0=JacksonUtils.obj2json(simpleUser);
-        String keyword1=encryptor.encrypt(keyword);
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "create"+SSO+"?keyword="+keyword1+"&keytype="+keytype
-                +"&appcode="+appcode)
-                .json( json0 )
-                .asBean(JsonResponse.class );
+        JsonResponse response = postJson("create" + SSO, keywordParams(keyword, keytype, appcode), json0);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -147,7 +220,6 @@ public class UumsSysUserinfoApi {
      */
     public SimpleUser createNew(String keyword,IAuthService.KeyType keytype,String appcode,SimpleUser simpleUser){
         String json0=JacksonUtils.obj2json(simpleUser);
-        String keyword1=encryptor.encrypt(keyword);
         Map<String, Object> map = JacksonUtils.json2Type(json0, new TypeReference<Map<String, Object>>() {});
         if (simpleUser != null){
             Set<SimplePosition> simplePositions = simpleUser.getAuthPositions();
@@ -158,10 +230,7 @@ public class UumsSysUserinfoApi {
                 });
             }
         }
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + SSO_NEW + "create"+"?keyword="+keyword1+"&keytype="+keytype
-                        +"&appcode="+appcode)
-                .json( JacksonUtils.obj2json(map) )
-                .asBean(JsonResponse.class );
+        JsonResponse response = postJson(SSO_NEW + "create", keywordParams(keyword, keytype, appcode), JacksonUtils.obj2json(map));
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -181,11 +250,7 @@ public class UumsSysUserinfoApi {
      */
     public SimpleUser update(String keyword,IAuthService.KeyType keytype,String appcode,SimpleUser simpleUser){
         String json0=JacksonUtils.obj2json(simpleUser);
-        String keyword1=encryptor.encrypt(keyword);
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "update"+SSO+"?keyword="+keyword1+"&keytype="+keytype
-                +"&appcode="+appcode)
-                .json( json0 )
-                .asBean(JsonResponse.class );
+        JsonResponse response = postJson("update" + SSO, keywordParams(keyword, keytype, appcode), json0);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -205,7 +270,6 @@ public class UumsSysUserinfoApi {
      */
     public SimpleUser updateNew(String keyword,IAuthService.KeyType keytype,String appcode,SimpleUser simpleUser){
         String json0 = JacksonUtils.obj2json(simpleUser);
-        String keyword1 = encryptor.encrypt(keyword);
         Map<String, Object> map = JacksonUtils.json2Type(json0, new TypeReference<Map<String, Object>>() {});
         if (simpleUser != null){
             Set<SimplePosition> simplePositions = simpleUser.getAuthPositions();
@@ -216,10 +280,7 @@ public class UumsSysUserinfoApi {
                 });
             }
         }
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING +SSO_NEW + "update"+"?keyword="+keyword1+"&keytype="+keytype
-                        +"&appcode="+appcode)
-                .json( JacksonUtils.obj2json(map) )
-                .asBean(JsonResponse.class );
+        JsonResponse response = postJson(SSO_NEW + "update", keywordParams(keyword, keytype, appcode), JacksonUtils.obj2json(map));
         if(response == null){
             log.error("--response对象为空!--");
             return null;
@@ -237,12 +298,9 @@ public class UumsSysUserinfoApi {
      */
     public SimpleUser findById(String id, String appcode){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findById"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode )
-                .param("id", String.valueOf(id))
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(username, appcode);
+        form.put("id", String.valueOf(id));
+        JsonResponse response = postForm("findById" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -265,14 +323,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findAll(int page, int size,String direction,String properties,String appcode, Map sysUserinfoMap ) {
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
         String json0=JacksonUtils.obj2json(sysUserinfoMap);
-        String username1=encryptor.encrypt(username);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findAll"+SSO+"?loginuser="+username2+"&appcode="+appcode
-                +"&page="+page+"&size="+size+"&direction="+direction+"&properties="+properties)
-                .json( json0 )
-                .asBean(JsonResponse.class );
+        Map<String, String> query = pagedLoginParams(username, appcode, page, size, direction, properties);
+        JsonResponse response = postJson("findAll" + SSO, query, json0);
         return response;
     }
 
@@ -284,13 +337,8 @@ public class UumsSysUserinfoApi {
      */
     public List<SimpleUser> findAllNoPage(String appcode, Map simpleUserMap ) {
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
         String json0=JacksonUtils.obj2json(simpleUserMap);
-        String username1=encryptor.encrypt(username);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findAllNoPage"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class );
+        JsonResponse response = postJson("findAllNoPage" + SSO, loginParams(username, appcode), json0);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -312,11 +360,9 @@ public class UumsSysUserinfoApi {
      */
     public SimpleUser findByUsernameFromCurrent(String username,String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findByUsername"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME,encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("username",username)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("username", username);
+        JsonResponse response = postForm("findByUsername" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -333,11 +379,9 @@ public class UumsSysUserinfoApi {
      * @return
      */
     public SimpleUser findByUsername(String username,String appcode) throws AuthenticationException {
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findByUsername"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME,encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("username",username)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(username, appcode);
+        form.put("username", username);
+        JsonResponse response = postForm("findByUsername" + SSO, form);
         return simpleUserApiHandle.handRemoteResponse(response, SimpleUser.class);
 //        if(response==null){
 //            log.error("--response对象为空!--");
@@ -364,12 +408,10 @@ public class UumsSysUserinfoApi {
      * @return
      */
     public String findUsernameByOrgAndPosition(String loginUser,String orgCode,String positionIds,String appcode) {
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUsernameByOrgAndPosition"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME,encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("orgCode",orgCode)
-                .param("positionIds", positionIds)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("orgCode", orgCode);
+        form.put("positionIds", positionIds);
+        JsonResponse response = postForm("findUsernameByOrgAndPosition" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -390,15 +432,13 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByGroup(int page,  int size, String direction,  String properties,String appcode, String groupSid,Map<String,Object> params ){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
         String paramsJsonStr = null;
         if (ObjectUtil.isNotEmpty(params)){
             paramsJsonStr = JacksonUtils.obj2json(params);
         }
-        JsonResponse response =  HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findUserByGroup"+SSO + "?" + AuthoritiesConstants.SSO_API_USERNAME + "=" + encryptor.encrypt(username)
-                + "&" + AuthoritiesConstants.SSO_API_APP_CODE + "=" + appcode +  "&page=" + page + "&size=" + size + "&direction=" + direction + "&properties=" + properties + "&groupId=" + groupSid)
-                .json(paramsJsonStr)
-                .asBean(JsonResponse.class);
+        Map<String, String> query = pagedLoginParams(username, appcode, page, size, direction, properties);
+        query.put("groupId", groupSid);
+        JsonResponse response = postJson("findUserByGroup" + SSO, query, paramsJsonStr);
         return response;
     }
 
@@ -415,16 +455,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByOrg(int page,  int size,  String direction,  String properties,String appcode, String orgCode ){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByOrg"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("page", String.valueOf(page))
-                .param("size", String.valueOf(size))
-                .param("direction", direction)
-                .param("properties", properties)
-                .param("orgCode", orgCode)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = pagedLoginParams(username, appcode, page, size, direction, properties);
+        form.put("orgCode", orgCode);
+        JsonResponse response = postForm("findUserByOrg" + SSO, form);
         return response;
     }
 
@@ -441,16 +474,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByPosition( int page, int size, String direction, String properties,String appcode, String positionName ){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByPosition"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("page", String.valueOf(page))
-                .param("size", String.valueOf(size))
-                .param("direction", direction)
-                .param("properties", properties)
-                .param("positionName", positionName)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = pagedLoginParams(username, appcode, page, size, direction, properties);
+        form.put("positionName", positionName);
+        JsonResponse response = postForm("findUserByPosition" + SSO, form);
         return response;
     }
 
@@ -462,12 +488,9 @@ public class UumsSysUserinfoApi {
      */
     public List<SimpleUser> findUserByPositionNoPage( String appcode, String positionId ){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByPositionNoPage"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("positionId", positionId)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(username, appcode);
+        form.put("positionId", positionId);
+        JsonResponse response = postForm("findUserByPositionNoPage" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -488,12 +511,9 @@ public class UumsSysUserinfoApi {
      */
     public List<SimpleUser> findUserByRoleNoPage(String roleId ,String appcode){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByRoleNoPage"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode )
-                .param("roleId", String.valueOf(roleId))
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(username, appcode);
+        form.put("roleId", String.valueOf(roleId));
+        JsonResponse response = postForm("findUserByRoleNoPage" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -519,16 +539,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByRole(int page, int size, String direction, String properties,String appcode,String roleId ){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByRole"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("page", String.valueOf(page))
-                .param("size", String.valueOf(size))
-                .param("direction", direction)
-                .param("properties", properties)
-                .param("roleId", String.valueOf(roleId))
-                .asBean(JsonResponse.class);
+        Map<String, String> form = pagedLoginParams(username, appcode, page, size, direction, properties);
+        form.put("roleId", String.valueOf(roleId));
+        JsonResponse response = postForm("findUserByRole" + SSO, form);
         return response;
     }
 
@@ -540,7 +553,6 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByDecisionNoPage(String appcode,Map sysAppDecisionmap){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
         return findUser(appcode,username,sysAppDecisionmap);
     }
 
@@ -552,7 +564,6 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByDecisionNoPageNoSession(String appcode,Map sysAppDecisionmap){
         String username =(String )sysAppDecisionmap.get("loginUser");
-        log.debug("Http remote request user by username: {}", username);
         return findUser(appcode,username,sysAppDecisionmap);
     }
 
@@ -565,12 +576,9 @@ public class UumsSysUserinfoApi {
      */
     private JsonResponse findUser(String appcode,String username,Map sysAppDecisionmap){
         String json0=JacksonUtils.obj2json(sysAppDecisionmap);
-        String username1=encryptor.encrypt(username);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findUserByDecisionNoPage"+SSO+"?loginuser="+username2+"&appcode="+appcode
-                +"&username="+username)
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        Map<String, String> query = loginParams(username, appcode);
+        query.put("username", username);
+        JsonResponse response = postJson("findUserByDecisionNoPage" + SSO, query, json0);
         return response;
     }
 
@@ -582,7 +590,6 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByDecisionNoPageGrouping(String appcode,Map sysAppDecisionmap){
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
         return findUserGrouping(appcode,username,sysAppDecisionmap);
     }
 
@@ -594,7 +601,6 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByDecisionNoPageNoSessionGrouping(String appcode,Map sysAppDecisionmap){
         String username =(String )sysAppDecisionmap.get("loginUser");
-        log.debug("Http remote request user by username: {}", username);
         return findUserGrouping(appcode,username,sysAppDecisionmap);
     }
 
@@ -607,12 +613,9 @@ public class UumsSysUserinfoApi {
      */
     private JsonResponse findUserGrouping(String appcode,String username,Map sysAppDecisionmap){
         String json0=JacksonUtils.obj2json(sysAppDecisionmap);
-        String username1=encryptor.encrypt(username);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findUserByDecisionNoPage"+SSO+"?loginuser="+username2+"&appcode="+appcode
-                +"&username="+username)
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        Map<String, String> query = loginParams(username, appcode);
+        query.put("username", username);
+        JsonResponse response = postJson("findUserByDecisionNoPage" + SSO, query, json0);
        return response;
     }
 
@@ -624,7 +627,6 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByUsernameNoPage(String appcode,String username){
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         return findUserByUsername(appcode, loginUser, username);
     }
 
@@ -635,7 +637,6 @@ public class UumsSysUserinfoApi {
      * @return
      */
     public JsonResponse findUserByUsernameNoPageNoSession(String appcode,String loginUser,String username){
-        log.debug("Http remote request user by username: {}", loginUser);
         return findUserByUsername(appcode, loginUser, username);
     }
 
@@ -646,11 +647,9 @@ public class UumsSysUserinfoApi {
      * @return
      */
     private JsonResponse findUserByUsername(String appcode,String loginUser,String username){
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByUsernameNoPage"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("username",username)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("username", username);
+        JsonResponse response = postForm("findUserByUsernameNoPage" + SSO, form);
         return response;
     }
 
@@ -666,23 +665,14 @@ public class UumsSysUserinfoApi {
             loginUser = SecurityUtils.getCurrentUserName();
         }
         else{
-            loginUser = encryptor.decrypt(currentUserCode);
+            loginUser = encryptor.decryptForApp(currentUserCode, config.resolveRsaAppcode(appcode));
         }
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(extraValueMap);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response = new JsonResponse(  );
-        if(StringUtils.isEmpty( orgCode )){
-             response = HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findOneStep"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                    .json( json0 )
-                    .asBean(JsonResponse.class);
-        }else{
-             response = HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findOneStep"+SSO+"?loginuser="+username2+"&appcode="+appcode
-                    +"&orgCode="+orgCode)
-                    .json( json0 )
-                    .asBean(JsonResponse.class);
+        Map<String, String> query = loginParams(loginUser, appcode);
+        if (StringUtils.isNotEmpty(orgCode)) {
+            query.put("orgCode", orgCode);
         }
+        JsonResponse response = postJson("findOneStep" + SSO, query, json0);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -710,7 +700,6 @@ public class UumsSysUserinfoApi {
     public JsonResponse findRoleNameIsARoleDim(int page,int size,String direction,String properties,String appcode,String truename,String username, String preferredMobile,
                                                                           String employeeNumber,String email,String orgCode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         Map<String, Object> requestMap = Dict.create()
                 .set("truename",truename)
                 .set("preferredMobile",preferredMobile)
@@ -718,10 +707,8 @@ public class UumsSysUserinfoApi {
                 .set("email",email)
                 .set("orgCode",orgCode)
                 .set("username",username);
-        JsonResponse response =  HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findRoleNameIsARoleDim"+SSO+"?loginuser="+encryptor.encrypt(loginUser)+"&appcode="+config.getAppcode()
-                        +"&page="+page+"&size="+size+"&direction="+direction+"&properties="+properties)
-                .json(JacksonUtils.obj2json(requestMap))
-                .asBean(JsonResponse.class);
+        Map<String, String> query = pagedLoginParams(loginUser, appcode, page, size, direction, properties);
+        JsonResponse response = postJson("findRoleNameIsARoleDim" + SSO, query, JacksonUtils.obj2json(requestMap));
         return response;
     }
 
@@ -748,13 +735,10 @@ public class UumsSysUserinfoApi {
     }
 
     private Boolean checkUserAccessAppNoramal(String loginUser, String username, String appcode){
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "checkUserAccessApp"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("username", username)
-                .param("appCode", appcode)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("username", username);
+        form.put("appCode", appcode);
+        JsonResponse response = postForm("checkUserAccessApp" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -787,7 +771,7 @@ public class UumsSysUserinfoApi {
         if( !StringUtils.isEmpty( username ) ){
             int strNumber = username.length();
             if(strNumber>50){
-                usernameNew = encryptor.decrypt(username);
+                usernameNew = encryptor.decryptForApp(username, config.resolveRsaAppcode(appcode));
             }else{
                 usernameNew = username;
             }
@@ -796,13 +780,10 @@ public class UumsSysUserinfoApi {
     }
 
     private Set<SimplePermission> findPermissionByAppUserNormal(String loginUser, String username, String appcode){
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findPermissionByAppUser"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("username",username)
-                .param( "appCode",appcode )
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("username", username);
+        form.put("appCode", appcode);
+        JsonResponse response = postForm("findPermissionByAppUser" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -829,11 +810,7 @@ public class UumsSysUserinfoApi {
      * @return
      */
     public SimpleUser findByKey(String keyword,IAuthService.KeyType keytype,String appcode) {
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findByKey"+SSO)
-                .param(AuthoritiesConstants.SSO_API_KEYWORD, encryptor.encrypt(keyword))
-                .param(AuthoritiesConstants.SSO_API_KEYTYPE, keytype.name())
-                .param(AuthoritiesConstants.SSO_API_APP_CODE, appcode)
-                .asBean(JsonResponse.class);
+        JsonResponse response = postForm("findByKey" + SSO, keywordParams(keyword, keytype, appcode));
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -852,12 +829,9 @@ public class UumsSysUserinfoApi {
      */
     public Set<Map<String,Object>> findUserInfoByGroupSidNoPage(String appcode,String groupSid) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserInfoByGroupSidNoPage"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("groupSid",groupSid)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("groupSid", groupSid);
+        JsonResponse response = postForm("findUserInfoByGroupSidNoPage" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -876,13 +850,10 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse changeUserPassword(String username, String rsaPassword, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "changeUserPassword"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("username",username)
-                .param("rsaPassword",rsaPassword)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("username", username);
+        form.put("rsaPassword", rsaPassword);
+        JsonResponse response = postForm("changeUserPassword" + SSO, form);
         return response;
     }
 
@@ -895,13 +866,10 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse changeMyPassword(String oldRsaPassword, String newRsaPassword, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "changeMyPassword"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("oldRsaPassword",oldRsaPassword)
-                .param("newRsaPassword",newRsaPassword)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("oldRsaPassword", oldRsaPassword);
+        form.put("newRsaPassword", newRsaPassword);
+        JsonResponse response = postForm("changeMyPassword" + SSO, form);
         return response;
     }
 
@@ -913,12 +881,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserByGroupSort(String groupId, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserByGroupSort"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("groupId",groupId)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("groupId", groupId);
+        JsonResponse response = postForm("findUserByGroupSort" + SSO, form);
         return response;
     }
 
@@ -930,12 +895,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findAllInfosUnderOrg(String orgCode, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findAllInfosUnderOrg"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("orgCode",orgCode)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("orgCode", orgCode);
+        JsonResponse response = postForm("findAllInfosUnderOrg" + SSO, form);
         return response;
     }
 
@@ -947,13 +909,8 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findAllOrgUserByOrgs(String appcode,Map sysAppDecisionmap) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0 = JacksonUtils.obj2json(sysAppDecisionmap);
-        String username1 = this.encryptor.encrypt(loginUser);
-        String username2 = username1.replace("+", "%2B");
-        JsonResponse response = HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findAllOrgUserByOrgs"+SSO+"?loginuser="+username2+"&appcode="+appcode)
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("findAllOrgUserByOrgs" + SSO, loginParams(loginUser, appcode), json0);
         return response;
     }
 
@@ -965,12 +922,9 @@ public class UumsSysUserinfoApi {
      */
     public Set<Map<String,Object>> findAllUserByOrgCode(String orgCode, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findAllUserByOrgCode"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("orgCode",orgCode)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("orgCode", orgCode);
+        JsonResponse response = postForm("findAllUserByOrgCode" + SSO, form);
         if(response==null){
             log.error("--response对象为空!--");
             return null;
@@ -992,12 +946,9 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findAllInfosUnderOrgTogether(String orgCode, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findAllInfosUnderOrgTogether"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("orgCode",orgCode)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("orgCode", orgCode);
+        JsonResponse response = postForm("findAllInfosUnderOrgTogether" + SSO, form);
         return response;
     }
 
@@ -1014,17 +965,10 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserOrgDim(int page,  int size, String direction,  String properties,String appcode, String orgCode,String searchFields ){
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserOrgDim"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("page", String.valueOf(page))
-                .param("size", String.valueOf(size))
-                .param("direction", direction)
-                .param("properties", properties)
-                .param("orgCode", orgCode)
-                .param("searchFields", searchFields)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = pagedLoginParams(loginUser, appcode, page, size, direction, properties);
+        form.put("orgCode", orgCode);
+        form.put("searchFields", searchFields);
+        JsonResponse response = postForm("findUserOrgDim" + SSO, form);
         return response;
     }
 
@@ -1036,13 +980,8 @@ public class UumsSysUserinfoApi {
      */
     public List<UserOrgTree> findUserTreeBz(Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findUserTreeBz"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("findUserTreeBz" + SSO, loginParams(loginUser, appcode), json0);
         return userOrgTreeApiHandle.handRemoteTypeReferenceResponse(response, new TypeReference<List<UserOrgTree>>(){});
     }
 
@@ -1054,14 +993,9 @@ public class UumsSysUserinfoApi {
      */
     public Map<String,Object> findUserIncludeExtensionByOrgCode(int page,  int size, String direction,  String properties,Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findUserIncludeExtensionByOrgCode/paging"+SSO+"?loginuser="+username2+"&appcode="+appcode
-                +"&page="+page+"&size="+size+"&direction="+direction+"&properties="+properties)
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        Map<String, String> query = pagedLoginParams(loginUser, appcode, page, size, direction, properties);
+        JsonResponse response = postJson("findUserIncludeExtensionByOrgCode/paging" + SSO, query, json0);
         return mapUserApiHandlemapUserApiHandle.handRemoteTypeReferenceResponse(response, new TypeReference<Map<String,Object>>(){});
     }
 
@@ -1071,11 +1005,7 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findLeaderShip (String appcode ) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response= HttpClient.post(config.getUumsAddress() + USER_MAPPING +"findLeaderShip" + SSO)
-                .param( AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE, appcode)
-                .asBean(JsonResponse.class);
+        JsonResponse response = postForm("findLeaderShip" + SSO, loginParams(loginUser, appcode));
         return response;
     }
 
@@ -1087,13 +1017,8 @@ public class UumsSysUserinfoApi {
      */
     public Set<SimpleUser> findUserFromCorpType(Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findUserFromCorpType"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("findUserFromCorpType" + SSO, loginParams(loginUser, appcode), json0);
         return setSimpleUserApiHandle.handRemoteTypeReferenceResponse(response, new TypeReference<Set<SimpleUser>>(){});
     }
 
@@ -1107,14 +1032,11 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse findUserFromPerId( int page, int size, String id, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findUserFromPerId"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(loginUser))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .param("page", String.valueOf(page))
-                .param("size", String.valueOf(size))
-                .param("id", id)
-                .asBean(JsonResponse.class);
+        Map<String, String> form = loginParams(loginUser, appcode);
+        form.put("page", String.valueOf(page));
+        form.put("size", String.valueOf(size));
+        form.put("id", id);
+        JsonResponse response = postForm("findUserFromPerId" + SSO, form);
         return response;
     }
 
@@ -1128,11 +1050,7 @@ public class UumsSysUserinfoApi {
         if(StringUtils.isEmpty( username )){
             username = ApplicationConstants.ADMINISTRATOR;
         }
-        log.debug("Http remote request user by username: {}", username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "findThLeUser"+SSO)
-                .param(AuthoritiesConstants.SSO_API_USERNAME, encryptor.encrypt(username))
-                .param(AuthoritiesConstants.SSO_API_APP_CODE,appcode)
-                .asBean(JsonResponse.class);
+        JsonResponse response = postForm("findThLeUser" + SSO, loginParams(username, appcode));
         return setStrApiHandle.handRemoteTypeReferenceResponse(response, new TypeReference<Set<String>>(){});
     }
 
@@ -1143,13 +1061,8 @@ public class UumsSysUserinfoApi {
      */
     public Set<UserOrgTree> findDimUserTree(  Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findDimUserTree"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("findDimUserTree" + SSO, loginParams(loginUser, appcode), json0);
         return userOrgTreeSetApiHandle.handRemoteTypeReferenceResponse(response, new TypeReference<Set<UserOrgTree>>(){});
     }
 
@@ -1161,13 +1074,8 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse insertUserInOrgNormal(  Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "insertUserInOrgNormal"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("insertUserInOrgNormal" + SSO, loginParams(loginUser, appcode), json0);
         return response;
     }
 
@@ -1179,13 +1087,8 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse updateUserInOrgNormal(  Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "updateUserInOrgNormal"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("updateUserInOrgNormal" + SSO, loginParams(loginUser, appcode), json0);
         return response;
     }
 
@@ -1197,13 +1100,8 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse deleteUserInOrgNormal(  Map<String,Object> mapParam, String appcode) {
         String loginUser = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", loginUser);
         String json0=JacksonUtils.obj2json(mapParam);
-        String username1=encryptor.encrypt(loginUser);
-        String username2=username1.replace("+","%2B");
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "deleteUserInOrgNormal"+SSO+"?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("deleteUserInOrgNormal" + SSO, loginParams(loginUser, appcode), json0);
         return response;
     }
 
@@ -1213,13 +1111,9 @@ public class UumsSysUserinfoApi {
      * @return
      */
     public JsonResponse findAllUsersNoPage(String appcode){
-        String username1 = encryptor.encrypt(SSO_AUTH_HADMIN);
-        String username2 = username1.replace("+","%2B");
         SimpleUser simpleUser1 = new SimpleUser();
         String json0 = JacksonUtils.obj2json(simpleUser1);
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "findAllNoPage" + SSO + "?loginuser="+username2+"&appcode="+appcode )
-                .json( json0 )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("findAllNoPage" + SSO, loginParams(SSO_AUTH_HADMIN, appcode), json0);
         if(response == null){
             log.error("--response对象为空!--");
             return null;
@@ -1251,9 +1145,7 @@ public class UumsSysUserinfoApi {
                 .clientName(SSO_AUTH_HADMIN).clientLinkman(SSO_AUTH_HADMIN).clientLinkTel(SSO_AUTH_HADMIN).clientLinkEmail(SSO_AUTH_HADMIN)
                 .customLinkman(SSO_AUTH_HADMIN).customLinkTel(SSO_AUTH_HADMIN).customLinkEmail(SSO_AUTH_HADMIN).requestTime(new Date())
                 .data(ImmutableMap.of("startTime", startTime, "endTime", endTime)).build();
-        JsonResponse response= HttpClient.textBody(config.getUumsAddress() + USER_MAPPING + "/anonymous/findTimUserInfos")
-                .json( JacksonUtils.obj2json(reqHeader) )
-                .asBean(JsonResponse.class);
+        JsonResponse response = postJson("/anonymous/findTimUserInfos", Collections.emptyMap(), JacksonUtils.obj2json(reqHeader));
         Map<String,Object>  findTimUserInfosMap = mapUserApiHandlemapUserApiHandle.handRemoteTypeReferenceResponse(response, new TypeReference<Map<String,Object>>(){});
 
         //返回结果前，清理用户缓存
@@ -1264,13 +1156,11 @@ public class UumsSysUserinfoApi {
                 for(int i=0; i<detailList.size(); i++) {
                     //不使用对象，避免创建大量对象，增加JVM堆内存
 //                        ChangeUserLog userLog = JacksonUtils.json2Type(JacksonUtils.obj2json(((List<?>) details).get(i)), new TypeReference<ChangeUserLog>() {});
-//                        log.info("即将清理用户信息【{}】", userLog);
 //                        authUserCacheService.removeCacheUserAllInformaitions(userLog.getUsername());
 //                        RedisUtil.mulDeleteGlobal(userLog.getUsername());
 
                     //使用原始的MAP处理
                     Map<String, String> userLogMap = (Map<String, String>)((List<?>) details).get(i);
-                    log.info("即将清理用户信息【{}】", userLogMap);
                     Object username = userLogMap.get(UUMS_USER_USERNAME);
                     Assert.notNull(username, "用户账号信息不能为空！");
                     authUserCacheService.removeCacheUserAllInformaitions(username.toString());
@@ -1289,11 +1179,8 @@ public class UumsSysUserinfoApi {
      */
     public JsonResponse queryUserByPermissionId(String permissionId) {
         String username = SecurityUtils.getCurrentUserName();
-        log.debug("Http remote request user by username: {}", username);
-        String username1 = encryptor.encrypt(username);
-        JsonResponse response =  HttpClient.post(config.getUumsAddress() + USER_MAPPING + "queryUserByPermissionId"+SSO+"?loginuser="+username1+"&appcode="+config.getAppcode())
-                .param("permissionId",permissionId)
-                .asBean(JsonResponse.class);
+        JsonResponse response = postForm("queryUserByPermissionId" + SSO, loginParams(username, null),
+                Collections.singletonMap("permissionId", permissionId));
         if(response == null){
             log.debug("--response对象为空!--");
             return null;

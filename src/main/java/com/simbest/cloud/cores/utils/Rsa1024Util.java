@@ -3,6 +3,7 @@ package com.simbest.cloud.cores.utils;
 import com.simbest.cloud.cores.exception.Exceptions;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.BadPaddingException;
@@ -31,6 +32,8 @@ public class Rsa1024Util {
     public final static String RSA1024_PRIVATE_KEY_PATH = "certificate/rsa/pkcs8_private_key.pem";
 
     private static Rsa1024Util rsaUtil;
+    @Autowired
+    private JwtSubjectCodec jwtSubjectCodec;
     private RSAPrivateKey privateKey;
     private RSAPublicKey publicKey;
 
@@ -285,27 +288,28 @@ public class Rsa1024Util {
     }
 
     public static String decryptCode(String code) {
-        String sourceCode = code;
-        try {
-            return rsaUtil.doDecryptCode(code);
-        } catch (Exception e) {
-            int codeArrayLength = code.split(" ").length;
-            for(int i=0; i<codeArrayLength; i++){
-                code = code.replaceFirst(" ", "+");
-                try {
-                    return rsaUtil.doDecryptCode(code);
-                } catch (Exception e1){
+        if (code == null || code.isBlank()) {
+            return null;
+        }
+        // 已发布的 cloud-clients 通过此静态方法读取 JWT subject。
+        if (code.indexOf('.') >= 0) {
+            return rsaUtil.jwtSubjectCodec.decode(code);
+        }
+        return decryptLegacyCode(code);
+    }
 
-                }
-            }
-            log.warn("无法通过RSA解析【{}】", sourceCode);
+    static String decryptLegacyCode(String code) {
+        try {
+            return rsaUtil.doDecryptCode(code.replace(' ', '+'));
+        } catch (Exception e) {
+            log.warn("RSA 解密失败，密文长度【{}】", code.length());
             return null;
         }
     }
 
     private String doDecryptCode(String code) throws Exception {
-        byte[] binaryData = decrypt(getPrivateKey(), org.apache.commons.codec.binary.Base64.decodeBase64(code) /*org.apache.commons.codec.binary.Base64.decodeBase64(base46String.getBytes())*/);
-        return new String(binaryData);
+        byte[] binaryData = decrypt(getPrivateKey(), java.util.Base64.getDecoder().decode(code));
+        return new String(binaryData, StandardCharsets.UTF_8);
     }
 
     public static void main(String[] args) throws Exception  {

@@ -6,6 +6,7 @@ import com.simbest.cloud.cores.config.AppConfig;
 import com.simbest.cloud.cores.constants.ApplicationConstants;
 import com.simbest.cloud.cores.utils.ApplicationContextProvider;
 import com.simbest.cloud.cores.utils.DateUtil;
+import com.simbest.cloud.cores.utils.JwtSubjectCodec;
 import com.simbest.cloud.cores.utils.encrypt.Des3Encryptor;
 import com.simbest.cloud.cores.utils.encrypt.MochaEncryptor;
 import com.simbest.cloud.cores.utils.encrypt.RsaEncryptor;
@@ -27,6 +28,7 @@ public class SecurityUtils {
     public static Des3Encryptor des3Encryptor = ApplicationContextProvider.getBean(Des3Encryptor.class);
     public static MochaEncryptor mochaEncryptor = ApplicationContextProvider.getBean(MochaEncryptor.class);
     public static RsaEncryptor rsaEncryptor = ApplicationContextProvider.getBean(RsaEncryptor.class);
+    private static final JwtSubjectCodec jwtSubjectCodec = ApplicationContextProvider.getBean(JwtSubjectCodec.class);
     public static IAuthService iAuthService = ApplicationContextProvider.getBean(IAuthService.class);
 
     public static IUser getCurrentUser() {
@@ -37,15 +39,11 @@ public class SecurityUtils {
             }
             else if (authentication.getPrincipal() instanceof Jwt) {
                 Jwt jwt = (Jwt) authentication.getPrincipal();
-                String subject = jwt.getSubject();
-                if(StringUtils.isNotEmpty(subject)) {
-                    String username = rsaEncryptor.decrypt(subject);
-                    if(StringUtils.isNotEmpty(username)) {
-                        IUser iUser = iAuthService.findByKey(username, IAuthService.KeyType.username);
-                        log.debug("通过账号【{}】获取用户身份信息为【{}】", username, iUser);
-                        return iUser;
-                    }
+                String username = jwtSubjectCodec.decode(jwt.getSubject());
+                if (StringUtils.isNotBlank(username)) {
+                    return iAuthService.findByKey(username, IAuthService.KeyType.username);
                 }
+                return null;
             }
             else {
                 if (authentication.getPrincipal() != null) {
@@ -174,7 +172,12 @@ public class SecurityUtils {
         Assert.notNull(ts, "新单点认证ts不可为空");  //在线时间工具    https://www.bejson.com/convert/unix/index.html
         Assert.notNull(tk, "新单点认证tk不可为空");  //在线MD5工具   https://www.bejson.com/enc/md5/#google_vignette
         Assert.notNull(appcode, "新单点认证appcode不可为空");
-        Date requestTime = new Date(Long.valueOf(ts));
+        Date requestTime;
+        try {
+            requestTime = new Date(Long.parseLong(ts));
+        } catch (NumberFormatException e) {
+            return false;
+        }
         Date currentTime = new Date();
         Date lastTime = DateUtil.subMinutes(currentTime, appConfig.getSsoTime());
         Date nextTime = DateUtil.addMinutes(currentTime, appConfig.getSsoTime());
@@ -189,15 +192,15 @@ public class SecurityUtils {
                     RedisUtil.setGlobal(nssoUserAccessKey, nssoUserAccessKey, expireMinutes * 60);
                 }
                 else{
-                    log.error("NEWSSO-attemptAuthentication-ERROR-REUSED，账号【{}】时间【{}】令牌【{}】应用【{}】，重复调用！", username, ts, tk, appcode);
+                    log.warn("NSSO 校验失败，类型【REUSED】，应用【{}】", appcode);
                 }
             }
             else{
-                log.error("NEWSSO-attemptAuthentication-ERROR-TIME，账号【{}】时间【{}】令牌【{}】应用【{}】，时间非法！", username, ts, tk, appcode);
+                log.warn("NSSO 校验失败，类型【TIME】，应用【{}】", appcode);
             }
         }
         else {
-            log.error("NEWSSO-attemptAuthentication-ERROR-TOKEN，账号【{}】时间【{}】令牌【{}】应用【{}】，令牌非法！", username, ts, tk, appcode);
+            log.warn("NSSO 校验失败，类型【TOKEN】，应用【{}】", appcode);
         }
         return checkResult;
     }
@@ -214,25 +217,13 @@ public class SecurityUtils {
 
 
     public static String encryptorUserName(String username){
-        String encryptorUsername = null;
-        encryptorUsername = rsaEncryptor.encrypt(username);
-        if(StringUtils.isEmpty(username)){
-            encryptorUsername = mochaEncryptor.encrypt(username);
-        }
-        else if(StringUtils.isEmpty(username)){
-            encryptorUsername = des3Encryptor.encrypt(username);
-        }
-        return encryptorUsername;
+        return rsaEncryptor.encrypt(username);
     }
 
     public static String decryptorUserName(String encryptorUsername){
-        String decryptorUserName = null;
-        decryptorUserName = rsaEncryptor.decrypt(encryptorUsername);
-        if(StringUtils.isEmpty(decryptorUserName)){
+        String decryptorUserName = rsaEncryptor.decrypt(encryptorUsername);
+        if (StringUtils.isEmpty(decryptorUserName)) {
             decryptorUserName = mochaEncryptor.decrypt(encryptorUsername);
-        }
-        else if(StringUtils.isEmpty(decryptorUserName)){
-            decryptorUserName = des3Encryptor.decrypt(encryptorUsername);
         }
         return decryptorUserName;
     }

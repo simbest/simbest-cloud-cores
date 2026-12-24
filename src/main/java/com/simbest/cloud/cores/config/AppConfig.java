@@ -8,6 +8,7 @@ import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.context.config.annotation.RefreshScope;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 
 import jakarta.annotation.PostConstruct;
 import lombok.Data;
@@ -213,7 +214,7 @@ public class AppConfig {
         log.info("父应用注册代码配置【{}】，RSA实际使用注册代码【{}】", parentAppcode, getRsaAppcode());
         log.info("应用访问地址【{}】", appHostPort);
         log.info("应用访问上下文【{}】", contextPath);
-        log.info("应用门户单点加密令牌【{}】", mochaPortalToken);
+        log.info("应用门户单点加密令牌已配置【{}】", StringUtils.hasText(mochaPortalToken));
         log.info("应用超时时间【{}】秒", sessionTimeout);
         log.info("应用上传文件大小限制【{}】", maxFileSize);
         log.info("应用请求主数据地址【{}】", uumsAddress);
@@ -228,7 +229,7 @@ public class AppConfig {
         log.info("清理用户缓存开关【{}】", isCleanCacheUser ? true : false);
         log.info("清理用户缓存定时任务执行周期【{}】", cleanCacheUserTime);
         log.info("SSO单点认证强制启用时间戳【{}】", ssoForceTime);
-        log.info("SSO单点认证加密盐值【{}】", ssoSalt);
+        log.info("SSO单点认证加密盐值已配置【{}】", StringUtils.hasText(ssoSalt));
         log.info("SSO单点认证时间间隔【{}】分钟", ssoTime);
         log.info("Cors跨域请求访问列表【{}】", allowedOrigins);
         uploadTmpFileLocation = System.getProperty("user.dir").concat(SLASH).concat(uploadTmpFileDir)
@@ -247,7 +248,7 @@ public class AppConfig {
         log.info("====================================数据库配置START==================================================");
         log.info("数据库URL【{}】", datasourceUrl);
         log.info("数据库账号【{}】", datasourceUsername);
-        log.info("数据库密码【{}】", datasourcePassword);
+        log.info("数据库密码已配置【{}】", StringUtils.hasText(datasourcePassword));
         log.info("====================================数据库配置END==================================================");
         log.info("");
         log.info(
@@ -255,7 +256,7 @@ public class AppConfig {
         log.info("MongoDB数据库URL【{}】", mongodbUrl);
         log.info("MongoDB数据库【{}】", mongodbName);
         log.info("MongoDB数据库账号【{}】", mongodbUserName);
-        log.info("MongoDB数据库密码【{}】", mongodbPassword);
+        log.info("MongoDB数据库密码已配置【{}】", StringUtils.hasText(mongodbPassword));
         log.info(
                 "====================================MongoDB数据库配置END==================================================");
         log.info("");
@@ -280,7 +281,7 @@ public class AppConfig {
         // log.info("Redis (S)FTP节点配置目录【{}】", redisFtpNodeConfigDirectory);
         // log.info("Redis (S)FTP节点配置文件【{}】", redisFtpNodeConfigFile);
         // }
-        log.info("Redis密码【{}】", redisPassword);
+        log.info("Redis密码已配置【{}】", StringUtils.hasText(redisPassword));
         log.info("Redis重定向次数【{}】", redisMaxRedirects);
         log.info("Redis缓存空间前缀【{}】", redisNamespace);
         log.info("Redis缓存Key键前缀【{}】", redisKeyPrefix);
@@ -303,10 +304,18 @@ public class AppConfig {
         log.info("");
     }
 
-    /**
-     * Returns the configured parent application code when present; otherwise uses this application's code.
-     */
+    /** Nacos 配置的父应用编码优先，未配置时使用当前应用编码。 */
     public String getRsaAppcode() {
         return parentAppcode == null || parentAppcode.isBlank() ? appcode : parentAppcode.trim();
+    }
+
+    /** 出站请求统一使用身份对应的 appcode，显式指定的其他应用保留原编码。 */
+    public String resolveRsaAppcode(String requestAppcode) {
+        String requested = requestAppcode == null ? "" : requestAppcode.trim();
+        String effective = getRsaAppcode();
+        if (requested.isEmpty() || requested.equalsIgnoreCase(appcode) || requested.equalsIgnoreCase(effective)) {
+            return effective;
+        }
+        return requested;
     }
 }
